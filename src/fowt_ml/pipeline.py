@@ -173,7 +173,7 @@ class Pipeline:
         self.data_is_segmented = False
         if self.data_segmentation_kwargs.get("sequence_length"):
             if any(
-                NeuralNetwork.is_rnn_like(model_name.split("_")[0])
+                NeuralNetwork.is_rnn_like(model_name)
                 for model_name in self.model_names.keys()
             ):
                 sequence_length = self.data_segmentation_kwargs["sequence_length"]
@@ -255,11 +255,7 @@ class Pipeline:
                 with mlflow.start_run(experiment_id=self.experiment_id):
                     mlflow.log_param("model_name", model_name)
                     mlflow.log_metrics(self.scores[model_name])
-                    model_name_instance = model_name.split("_")[0]
-                    if (
-                        NeuralNetwork.is_rnn_like(model_name_instance)
-                        and self.data_is_segmented
-                    ):
+                    if NeuralNetwork.is_rnn_like(model_name) and self.data_is_segmented:
                         X_train = self.X_train_segments  # noqa N806
                     else:
                         X_train = self.X_train  # noqa N806
