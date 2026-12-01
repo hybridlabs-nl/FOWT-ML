@@ -357,7 +357,8 @@ def _serialization_kwargs(model_name: str) -> dict[str, Any]:
     if NeuralNetwork.is_rnn_like(model_name_instance) or SparseGaussianModel.is_gp_like(
         model_name_instance
     ):
-        # TODO: ideally save skorch models without pickle? Skorch not supported by skops
+        # TODO: save skorch models without pickle, for security
+        # TODO: skops can't load skorch models without trusting unsafe types
         return {"serialization_format": mlflow.sklearn.SERIALIZATION_FORMAT_CLOUDPICKLE}
     return {
         "serialization_format": mlflow.sklearn.SERIALIZATION_FORMAT_SKOPS,
