@@ -1,5 +1,6 @@
 from pathlib import Path
 import joblib
+import mlflow
 import numpy as np
 import pandas as pd
 import pytest
@@ -260,6 +261,97 @@ class TestPipelineCompare:
         assert Path(tmp_path / "best_model.joblib").exists()
         # check sorting of scores
         assert scores["r2"].iloc[0] >= scores["r2"].iloc[1]
+
+    def test_compare_models_log_experiment(self, tmp_path):
+        # create dummy files
+        config_file = tmp_path / "config.yaml"
+        mat_file = tmp_path / "data.mat"
+        create_dummy_config(config_file, mat_file)
+        create_dummy_mat_file(mat_file)
+
+        # test setup
+        my_pipeline = Pipeline(config_file)
+        my_pipeline.work_dir = tmp_path
+        my_pipeline.log_experiment = True
+        my_pipeline.model_names = {
+            "MultilayerPerceptron": {"max_iter": 5},
+        }  # MLP fails with skops serialisation, see #71
+        my_pipeline.setup(data="exp1")
+        models, _ = my_pipeline.compare_models()
+
+        # check one parent run plus one child run per model logged to mlflow
+        runs = mlflow.search_runs(experiment_ids=[my_pipeline.experiment_id])
+        assert len(runs) == len(models) + 1
+
+        # check mlflow artifacts are written to the work directory
+        assert Path(tmp_path / "mlruns").exists()
+
+    def test_compare_models_log_experiment_nested(self, tmp_path):
+        # create dummy files
+        config_file = tmp_path / "config.yaml"
+        mat_file = tmp_path / "data.mat"
+        create_dummy_config(config_file, mat_file)
+        create_dummy_mat_file(mat_file)
+
+        # test setup
+        my_pipeline = Pipeline(config_file)
+        my_pipeline.work_dir = tmp_path
+        my_pipeline.log_experiment = True
+        my_pipeline.model_names = {
+            "LinearRegression": {},
+            "MultilayerPerceptron_1": {"max_iter": 5, "hidden_layer_sizes": (4, 2)},
+        }
+        my_pipeline.setup(data="exp1")
+        my_pipeline.compare_models()
+
+        client = mlflow.MlflowClient()
+        runs = client.search_runs([my_pipeline.experiment_id])
+        parents = [r for r in runs if "mlflow.parentRunId" not in r.data.tags]
+        children = [r for r in runs if "mlflow.parentRunId" in r.data.tags]
+
+        # check parent run logs the setup
+        assert len(parents) == 1
+        parent = parents[0]
+        assert parent.info.run_name == "dummy_experiment"
+        assert parent.data.params["cross_validation"] == "False"
+        assert parent.data.params["sort"] == "r2"
+        assert parent.data.params["train_test_split.random_state"] == "42"
+        assert int(parent.data.params["n_train"]) == my_pipeline.X_train.shape[0]
+        assert int(parent.data.params["n_test"]) == my_pipeline.X_test.shape[0]
+        assert "fowt_ml_version" in parent.data.tags
+        artifacts = {a.path for a in client.list_artifacts(parent.info.run_id)}
+        assert {"config.yaml", "grid_scores.csv"} <= artifacts
+
+        # check one child run per model, nested under the parent
+        assert {r.info.run_name for r in children} == set(my_pipeline.model_names)
+        for child in children:
+            assert child.data.tags["mlflow.parentRunId"] == parent.info.run_id
+            assert "r2" in child.data.metrics
+        mlp = next(r for r in children if r.info.run_name == "MultilayerPerceptron_1")
+        assert mlp.data.params["model_class"] == "MultilayerPerceptron"
+        assert mlp.data.params["hyperparams.max_iter"] == "5"
+        assert mlp.data.params["hyperparams.hidden_layer_sizes"] == "(4, 2)"
+
+        # check a repeated comparison opens a new parent run
+        my_pipeline.compare_models()
+        runs = client.search_runs([my_pipeline.experiment_id])
+        parents = [r for r in runs if "mlflow.parentRunId" not in r.data.tags]
+        assert len(parents) == 2
+
+    def test_run_name_default(self, tmp_path):
+        # create dummy files
+        config_file = tmp_path / "config.yaml"
+        mat_file = tmp_path / "data.mat"
+        create_dummy_config(config_file, mat_file)
+        create_dummy_mat_file(mat_file)
+
+        # name set explicitly in the config is used as the run name
+        assert Pipeline(config_file).run_name == "dummy_experiment"
+
+        # name left at its default leaves the run name to mlflow
+        config = Config.from_yaml(config_file).as_dict()
+        del config["name"]
+        assert Pipeline(Config(**config)).run_name is None
 
     def test_compare_models_same_instances(self, tmp_path):
         # create dummy files
