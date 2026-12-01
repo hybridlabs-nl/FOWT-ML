@@ -22,6 +22,16 @@ from fowt_ml.xgboost import XGBoost
 logger = logging.getLogger(__name__)
 DTYPE = np.float32
 
+# adding types to allow-list that the sklearn and XGBoost models here need
+# review any type before adding (e.g. if adding new model to pipeline)
+SKOPS_TRUSTED_TYPES = [
+    "sklearn.tree._tree.Tree",
+    "sklearn.neural_network._stochastic_optimizers.AdamOptimizer",
+    "sklearn.neural_network._stochastic_optimizers.SGDOptimizer",
+    "xgboost.core.Booster",
+    "xgboost.sklearn.XGBRegressor",
+]
+
 
 class Pipeline:
     def __init__(self, config: str | Config) -> None:
@@ -60,7 +70,11 @@ class Pipeline:
         if mlflow_experiment:
             self.experiment_id = mlflow_experiment.experiment_id
         else:
-            self.experiment_id = mlflow.create_experiment("comparison")
+            # keep artifacts next to the db
+            artifact_location = (self.work_dir / "mlruns").resolve().as_uri()
+            self.experiment_id = mlflow.create_experiment(
+                "comparison", artifact_location=artifact_location
+            )
 
     def get_data(self, data_id: str) -> pd.DataFrame:
         """Returns the dataset for the given data_id.
@@ -252,9 +266,10 @@ class Pipeline:
                     )
                     mlflow.sklearn.log_model(
                         model,
-                        model_name,
+                        name=model_name,
                         signature=signature,
                         input_example=input_example,
+                        **_serialization_kwargs(model_name),
                     )
 
     def _save_grid_scores(self):
@@ -322,6 +337,29 @@ class Pipeline:
         self._save_best_model()
 
         return self.fitted_models, self.grid_scores_sorted
+
+
+def _serialization_kwargs(model_name: str) -> dict[str, Any]:
+    """Return the `mlflow.sklearn.log_model` serialisation arguments for a model.
+
+    sklearn and XGBoost models are saved with skops, trusting only
+    `SKOPS_TRUSTED_TYPES`. skorch models (RNN-like and GP-like) would need
+    types such as `functools.partial` and `builtins.print` trusted, which
+    defeats skops' safety checks, so they're saved with cloudpickle instead.
+    """
+    # remove anything after underscore in the model name, e.g.
+    # "RNNRegressor_1" -> "RNNRegressor"
+    model_name_instance = model_name.split("_")[0]
+    if NeuralNetwork.is_rnn_like(model_name_instance) or SparseGaussianModel.is_gp_like(
+        model_name_instance
+    ):
+        # TODO: save skorch models without pickle, for security
+        # TODO: skops can't load skorch models without trusting unsafe types
+        return {"serialization_format": mlflow.sklearn.SERIALIZATION_FORMAT_CLOUDPICKLE}
+    return {
+        "serialization_format": mlflow.sklearn.SERIALIZATION_FORMAT_SKOPS,
+        "skops_trusted_types": SKOPS_TRUSTED_TYPES,
+    }
 
 
 def _export_to_onnx(model_name, best_model, no_features, file_name):

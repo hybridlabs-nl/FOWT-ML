@@ -1,13 +1,28 @@
+import logging
 from pathlib import Path
 import joblib
+import mlflow
 import numpy as np
 import pandas as pd
 import pytest
+from mlflow.exceptions import MlflowException
 from sklearn.utils.validation import check_is_fitted
 from fowt_ml.config import Config
+from fowt_ml.pipeline import SKOPS_TRUSTED_TYPES
 from fowt_ml.pipeline import Pipeline
 from . import create_dummy_config
 from . import create_dummy_mat_file
+
+
+@pytest.fixture
+def mlflow_caplog(caplog):
+    """Capture mlflow's log records, which don't propagate to the root logger."""
+    mlflow_logger = logging.getLogger("mlflow")
+    mlflow_logger.addHandler(caplog.handler)
+    try:
+        yield caplog
+    finally:
+        mlflow_logger.removeHandler(caplog.handler)
 
 
 class TestPipelineInit:
@@ -260,6 +275,96 @@ class TestPipelineCompare:
         assert Path(tmp_path / "best_model.joblib").exists()
         # check sorting of scores
         assert scores["r2"].iloc[0] >= scores["r2"].iloc[1]
+
+    @pytest.mark.parametrize(
+        ("model_name", "kwargs", "uses_skops"),
+        [
+            ("LinearRegression", {}, True),
+            ("RandomForest", {"n_estimators": 5}, True),
+            ("ExtraTrees", {"n_estimators": 5}, True),
+            ("XGBoostRegression", {"n_estimators": 5}, True),
+            ("MultilayerPerceptron", {"max_iter": 5}, True),
+            (
+                "LSTMRegressor",
+                {
+                    "input_size": 3,
+                    "hidden_size": 5,
+                    "num_layers": 1,
+                    "output_size": 1,
+                    "max_epochs": 2,
+                },
+                False,
+            ),
+            (
+                "SklearnGPRegressor",
+                {
+                    "inducing_points": 10,
+                    "num_latents": 1,
+                    "num_tasks": 1,
+                    "num_training_samples": 1000,
+                    "max_epochs": 2,
+                },
+                False,
+            ),
+        ],
+    )
+    def test_compare_models_log_experiment(
+        self, tmp_path, mlflow_caplog, model_name, kwargs, uses_skops
+    ):
+        # create dummy files
+        config_file = tmp_path / "config.yaml"
+        mat_file = tmp_path / "data.mat"
+        create_dummy_config(config_file, mat_file)
+        create_dummy_mat_file(mat_file)
+
+        # test setup
+        my_pipeline = Pipeline(config_file)
+        my_pipeline.work_dir = tmp_path
+        my_pipeline.log_experiment = True
+        my_pipeline.save_best_model = False
+        my_pipeline.model_names = {model_name: kwargs}
+        my_pipeline.setup(data="exp1")
+        models, _ = my_pipeline.compare_models()
+
+        # check one run per model logged to mlflow
+        runs = mlflow.search_runs(experiment_ids=[my_pipeline.experiment_id])
+        assert len(runs) == len(models)
+
+        # check mlflow artifacts are written to the work directory
+        assert Path(tmp_path / "mlruns").exists()
+
+        # check the logged model reloads and predicts like the in-memory one
+        (logged_model,) = mlflow.search_logged_models(
+            experiment_ids=[my_pipeline.experiment_id], output_format="list"
+        )
+        loaded = mlflow.pyfunc.load_model(logged_model.model_uri)
+        expected = models[model_name].predict(my_pipeline.X_test)
+        actual = np.asarray(loaded.predict(my_pipeline.X_test)).reshape(expected.shape)
+        np.testing.assert_allclose(actual, expected, rtol=1e-6)
+
+    def test_compare_models_log_experiment_untrusted_type(self, tmp_path, monkeypatch):
+        # create dummy files
+        config_file = tmp_path / "config.yaml"
+        mat_file = tmp_path / "data.mat"
+        create_dummy_config(config_file, mat_file)
+        create_dummy_mat_file(mat_file)
+
+        # drop the tree type that RandomForest needs from the allow-list
+        monkeypatch.setattr(
+            "fowt_ml.pipeline.SKOPS_TRUSTED_TYPES",
+            [t for t in SKOPS_TRUSTED_TYPES if t != "sklearn.tree._tree.Tree"],
+        )
+
+        # test setup
+        my_pipeline = Pipeline(config_file)
+        my_pipeline.work_dir = tmp_path
+        my_pipeline.log_experiment = True
+        my_pipeline.save_best_model = False
+        my_pipeline.model_names = {"RandomForest": {"n_estimators": 5}}
+        my_pipeline.setup(data="exp1")
+
+        with pytest.raises(MlflowException, match="untrusted types.*_tree.Tree"):
+            my_pipeline.compare_models()
 
     def test_compare_models_same_instances(self, tmp_path):
         # create dummy files
