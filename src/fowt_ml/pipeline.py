@@ -9,6 +9,7 @@ import torch
 from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import FloatTensorType
 from sklearn.model_selection import train_test_split
+import fowt_ml
 from fowt_ml.config import Config
 from fowt_ml.datasets import check_data
 from fowt_ml.datasets import create_segments
@@ -21,6 +22,7 @@ from fowt_ml.xgboost import XGBoost
 
 logger = logging.getLogger(__name__)
 DTYPE = np.float32
+MLFLOW_MAX_PARAM_LENGTH = 6000  # mlflow rejects longer param values
 
 
 class Pipeline:
@@ -35,6 +37,12 @@ class Pipeline:
             None
         """
         config = config if isinstance(config, Config) else Config.from_yaml(config)
+
+        self.config = config.as_dict()  # kept for logging the full config to mlflow
+
+        # name the mlflow parent run only if `name` is set explicitly in the config,
+        # otherwise (None) mlflow will generate a random name
+        self.run_name = config.name if "name" in config.model_fields_set else None
 
         self.predictors_labels = config["ml_setup"]["predictors"]
         self.target_labels = config["ml_setup"]["targets"]
@@ -110,7 +118,9 @@ class Pipeline:
             for model_class in model_classes:
                 if model_name_instance in model_class.ESTIMATOR_NAMES:
                     if SparseGaussianModel.is_gp_like(model_name_instance):
-                        kwargs = _fix_gp_kwargs(kwargs, self.X_train)
+                        kwargs = _fix_gp_kwargs(
+                            dict(kwargs), self.X_train
+                        )  # use copy (dict()) to avoid modifying the original kwargs
                     models[model_name] = model_class(model_name_instance, **kwargs)
                     break
             else:
@@ -238,12 +248,46 @@ class Pipeline:
             )
         return model.estimator, scores
 
-    def _log_model(self):
-        if self.log_experiment:
-            logger.info(f"Logging experiment to MLflow with id {self.experiment_id}")
+    def _log_model(self, sort: str, cross_validation: bool):
+        """Log the comparison to MLflow as a parent run with one child run per model."""
+        if not self.log_experiment:
+            return
+
+        logger.info(f"Logging experiment to MLflow with id {self.experiment_id}")
+        with mlflow.start_run(experiment_id=self.experiment_id, run_name=self.run_name):
+            # setup shared by all models
+            mlflow.set_tag("fowt_ml_version", fowt_ml.__version__)
+            mlflow.log_params(
+                {
+                    "cross_validation": cross_validation,
+                    "sort": sort,
+                    "scale_data": self.scale_data,
+                    "metric_names": self.metric_names,
+                    "n_train": self.X_train.shape[0],
+                    "n_test": self.X_test.shape[0],
+                    **_flatten_params(self.train_test_split_kwargs, "train_test_split"),
+                    **_flatten_params(self.cross_validation_kwargs, "cross_validation"),
+                    **_flatten_params(
+                        self.data_segmentation_kwargs, "data_segmentation"
+                    ),
+                }
+            )
+            mlflow.log_dict(self.config, "config.yaml")
+            mlflow.log_text(self.grid_scores_sorted.to_csv(), "grid_scores.csv")
+
             for model_name in self.model_names:
-                with mlflow.start_run(experiment_id=self.experiment_id):
-                    mlflow.log_param("model_name", model_name)
+                with mlflow.start_run(
+                    experiment_id=self.experiment_id, run_name=model_name, nested=True
+                ):
+                    mlflow.log_params(
+                        {
+                            "model_name": model_name,
+                            "model_class": model_name.split("_")[0],
+                            **_flatten_params(
+                                self.model_names[model_name], "hyperparams"
+                            ),  # add hyperparameters from config
+                        }
+                    )
                     mlflow.log_metrics(self.scores[model_name])
                     if NeuralNetwork.is_rnn_like(model_name) and self.data_is_segmented:
                         X_train = self.X_train_segments  # noqa N806
@@ -323,7 +367,7 @@ class Pipeline:
         ascending = sort in {"model_fit_time", "model_predict_time"}
         self.grid_scores_sorted = grid_scores.sort_values(by=sort, ascending=ascending)
 
-        self._log_model()
+        self._log_model(sort, cross_validation)
         self._save_grid_scores()
         self._save_best_model()
 
@@ -354,6 +398,18 @@ def _export_to_onnx(model_name, best_model, no_features, file_name):
         onnx_model = convert_sklearn(best_model, initial_types=initial_type)
         with open(file_name, "wb") as f:
             f.write(onnx_model.SerializeToString())
+
+
+def _flatten_params(params: dict, prefix: str = "") -> dict[str, str]:
+    """Flatten nested dicts to dot-separated mlflow params with string values."""
+    flat = {}
+    for key, value in params.items():
+        name = f"{prefix}.{key}" if prefix else str(key)
+        if isinstance(value, dict):
+            flat.update(_flatten_params(value, name))
+        else:
+            flat[name] = str(value)[:MLFLOW_MAX_PARAM_LENGTH]
+    return flat
 
 
 def _fix_gp_kwargs(kwargs, x_train):
