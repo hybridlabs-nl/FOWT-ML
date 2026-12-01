@@ -22,6 +22,16 @@ from fowt_ml.xgboost import XGBoost
 logger = logging.getLogger(__name__)
 DTYPE = np.float32
 
+# adding types to allow-list that the sklearn and XGBoost models here need
+# review any type before adding (e.g. if adding new model to pipeline)
+SKOPS_TRUSTED_TYPES = [
+    "sklearn.tree._tree.Tree",
+    "sklearn.neural_network._stochastic_optimizers.AdamOptimizer",
+    "sklearn.neural_network._stochastic_optimizers.SGDOptimizer",
+    "xgboost.core.Booster",
+    "xgboost.sklearn.XGBRegressor",
+]
+
 
 class Pipeline:
     def __init__(self, config: str | Config) -> None:
@@ -163,7 +173,7 @@ class Pipeline:
         self.data_is_segmented = False
         if self.data_segmentation_kwargs.get("sequence_length"):
             if any(
-                NeuralNetwork.is_rnn_like(model_name)
+                NeuralNetwork.is_rnn_like(model_name.split("_")[0])
                 for model_name in self.model_names.keys()
             ):
                 sequence_length = self.data_segmentation_kwargs["sequence_length"]
@@ -245,7 +255,11 @@ class Pipeline:
                 with mlflow.start_run(experiment_id=self.experiment_id):
                     mlflow.log_param("model_name", model_name)
                     mlflow.log_metrics(self.scores[model_name])
-                    if NeuralNetwork.is_rnn_like(model_name) and self.data_is_segmented:
+                    model_name_instance = model_name.split("_")[0]
+                    if (
+                        NeuralNetwork.is_rnn_like(model_name_instance)
+                        and self.data_is_segmented
+                    ):
                         X_train = self.X_train_segments  # noqa N806
                     else:
                         X_train = self.X_train  # noqa N806
@@ -254,13 +268,12 @@ class Pipeline:
                     signature = mlflow.models.infer_signature(
                         input_example, model.predict(input_example)
                     )
-                    # skops default rejects most of our models, so use cloudpickle
                     mlflow.sklearn.log_model(
                         model,
-                        model_name,
+                        name=model_name,
                         signature=signature,
                         input_example=input_example,
-                        serialization_format=mlflow.sklearn.SERIALIZATION_FORMAT_CLOUDPICKLE,
+                        **_serialization_kwargs(model_name),
                     )
 
     def _save_grid_scores(self):
@@ -328,6 +341,28 @@ class Pipeline:
         self._save_best_model()
 
         return self.fitted_models, self.grid_scores_sorted
+
+
+def _serialization_kwargs(model_name: str) -> dict[str, Any]:
+    """Return the `mlflow.sklearn.log_model` serialisation arguments for a model.
+
+    sklearn and XGBoost models are saved with skops, trusting only
+    `SKOPS_TRUSTED_TYPES`. skorch models (RNN-like and GP-like) would need
+    types such as `functools.partial` and `builtins.print` trusted, which
+    defeats skops' safety checks, so they're saved with cloudpickle instead.
+    """
+    # remove anything after underscore in the model name, e.g.
+    # "RNNRegressor_1" -> "RNNRegressor"
+    model_name_instance = model_name.split("_")[0]
+    if NeuralNetwork.is_rnn_like(model_name_instance) or SparseGaussianModel.is_gp_like(
+        model_name_instance
+    ):
+        # TODO: ideally save skorch models without pickle? Skorch not supported by skops
+        return {"serialization_format": mlflow.sklearn.SERIALIZATION_FORMAT_CLOUDPICKLE}
+    return {
+        "serialization_format": mlflow.sklearn.SERIALIZATION_FORMAT_SKOPS,
+        "skops_trusted_types": SKOPS_TRUSTED_TYPES,
+    }
 
 
 def _export_to_onnx(model_name, best_model, no_features, file_name):
