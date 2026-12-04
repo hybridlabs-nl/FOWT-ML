@@ -31,6 +31,8 @@ dependencies = [
     "onnxscript>=0.1.0",  # for converting PyTorch models to ONNX
     "pandas",
     "pyyaml",  # for configuration files
+    "safetensors",  # for saving torch-backed models
+    "skops",  # for saving sklearn models
     "skorch",  # for wrapping PyTorch models to sklearn interface
     "scikit-learn>=1.5",
     "skl2onnx",  # for saving sklearn models in ONNX format
