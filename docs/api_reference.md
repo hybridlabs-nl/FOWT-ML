@@ -16,6 +16,10 @@ hide:
 
 ::: fowt_ml.pipeline
 
+## **Utilities**
+
+::: fowt_ml.utils
+
 ## **Model modules**
 
 ::: fowt_ml.base

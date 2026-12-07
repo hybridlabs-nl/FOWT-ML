@@ -1,7 +1,6 @@
 import logging
 from pathlib import Path
 from typing import Any
-import joblib
 import mlflow
 import numpy as np
 import pandas as pd
@@ -17,6 +16,7 @@ from fowt_ml.ensemble import EnsembleModel
 from fowt_ml.gaussian_process import SparseGaussianModel
 from fowt_ml.linear_models import LinearModels
 from fowt_ml.neural_network import NeuralNetwork
+from fowt_ml.utils import save_model
 from fowt_ml.xgboost import XGBoost
 
 logger = logging.getLogger(__name__)
@@ -268,14 +268,17 @@ class Pipeline:
             best_model_name = self.grid_scores_sorted.index[0]
             best_model = self.fitted_models[best_model_name]
 
-            # the TransformedTargetRegressor is not supported in ONNX
+            # warn rather than error if the model can't be saved, pipeline can continue
+            try:
+                file_name = save_model(best_model, self.work_dir / "best_model")
+                logger.info(f"Saving best model to {file_name}")
+            except TypeError as e:
+                logger.warning(f"Best model {best_model_name} was not saved: {e}")
+
+            # also export to ONNX for use outside FOWT-ML where supported; the
+            # TransformedTargetRegressor is not supported in ONNX
             # see https://onnx.ai/sklearn-onnx/supported.html#supported-scikit-learn-models
-            if self.scale_data | (best_model_name == "SklearnGPRegressor"):
-                # TODO: save only model state and not the whole object
-                file_name = self.work_dir / "best_model.joblib"
-                joblib.dump(best_model, file_name)
-                logger.info(f"Saving best model to joblib format in {file_name}")
-            else:
+            if not self.scale_data and best_model_name != "SklearnGPRegressor":
                 file_name = self.work_dir / "best_model.onnx"
                 _export_to_onnx(
                     best_model_name,
