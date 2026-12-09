@@ -7,6 +7,7 @@ nav:
   - Getting started:
     - Installation: installation.md
     - Example notebooks: examples.md
+    - Exporting models for MATLAB: matlab.md
   - How to contribute: CONTRIBUTING.md
   - API Reference: api_reference.md
 
