@@ -1,11 +1,14 @@
 import numpy as np
 import pytest
 import scipy.io
+from sklearn.base import clone
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import LinearRegression
+from sklearn.linear_model import Ridge
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
 from fowt_ml import LinearModels
+from fowt_ml import NeuralNetwork
 from fowt_ml.base import TimeSeriesStandardScaler
 from fowt_ml.matlab_export import ACTIVATIONS
 from fowt_ml.matlab_export import MLP_MAX_LAYERS
@@ -30,6 +33,34 @@ def fixture_data():
 def _load_struct(mat_file):
     contents = scipy.io.loadmat(mat_file, struct_as_record=False)
     return contents["fowt_model"][0, 0]
+
+
+# numpy versions of the activations, keyed by their exported codes
+_ACTIVATION_FUNCS = {
+    ACTIVATIONS["identity"]: lambda z: z,
+    ACTIVATIONS["relu"]: lambda z: np.maximum(z, 0),
+    ACTIVATIONS["tanh"]: np.tanh,
+    ACTIVATIONS["logistic"]: lambda z: 1 / (1 + np.exp(-z)),
+}
+
+
+def _predict_from_struct(struct, x):
+    """Predict with only the exported struct, mimicing what the MATLAB code will do."""
+    z = (x - struct.x_mean) / struct.x_scale
+    if struct.model_type.item() == MODEL_TYPES["linear"]:
+        z = z @ struct.W + struct.b
+    else:
+        for i in range(1, MLP_MAX_LAYERS + 1):
+            activation = _ACTIVATION_FUNCS[int(struct.activations[0, i - 1])]
+            z = activation(z @ getattr(struct, f"W{i}") + getattr(struct, f"b{i}"))
+    return z * struct.y_scale + struct.y_mean
+
+
+def _assert_predictions_match(model, x, mat_file):
+    """Check that predicting from the export matches the fitted model."""
+    expected = np.reshape(model.predict(x), (len(x), -1))
+    actual = _predict_from_struct(_load_struct(mat_file), x)
+    np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-12)
 
 
 def test_export_files(data, tmp_path):
@@ -94,10 +125,45 @@ def test_export_mlp(data, tmp_path):
         )
 
 
+@pytest.mark.parametrize(
+    "model",
+    [
+        LinearModels("LinearRegression").estimator,
+        LinearModels("LinearRegression").use_scaled_data().estimator,
+        LinearModels("LassoRegression").use_scaled_data().estimator,
+        Ridge(fit_intercept=False),
+        MLPRegressor(hidden_layer_sizes=(5, 3), max_iter=5),
+        MLPRegressor(hidden_layer_sizes=(4,), activation="logistic", max_iter=5),
+        NeuralNetwork("MultilayerPerceptron").use_scaled_data().estimator,
+    ],
+    ids=[
+        "linear",
+        "linear-scaled",
+        "lasso-scaled",
+        "ridge-no-intercept",
+        "mlp-relu",
+        "mlp-logistic",
+        "mlp-scaled",
+    ],
+)
+@pytest.mark.parametrize("single_target", [False, True], ids=["2d-y", "1d-y"])
+def test_export_predictions(data, tmp_path, model, single_target):
+    x, y = data
+    # a 1D `y` gives differently shaped coefficients and scalers
+    if single_target:
+        y = y[:, 0]
+    model = clone(model).fit(x, y)
+    mat_file = export_matlab(model, tmp_path)
+
+    n_targets = 1 if single_target else N_TARGETS
+    assert _load_struct(mat_file).n_targets.item() == n_targets
+    _assert_predictions_match(model, x, mat_file)
+
+
 def test_export_mlp_too_deep(data, tmp_path):
     hidden = (2,) * MLP_MAX_LAYERS
     model = MLPRegressor(hidden_layer_sizes=hidden, max_iter=2).fit(*data)
-    with pytest.raises(TypeError, match="hidden layers"):
+    with pytest.raises(ValueError, match="hidden layers"):
         export_matlab(model, tmp_path)
 
 
