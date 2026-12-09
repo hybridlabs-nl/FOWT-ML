@@ -63,8 +63,6 @@ def test_export_unscaled(data, tmp_path):
     model = LinearRegression().fit(*data)
     struct = _load_struct(export_matlab(model, tmp_path))
 
-    breakpoint()
-
     # identity scalers, i.e. scaling has no effect
     np.testing.assert_array_equal(struct.x_mean, np.zeros((1, N_FEATURES)))
     np.testing.assert_array_equal(struct.x_scale, np.ones((1, N_FEATURES)))
