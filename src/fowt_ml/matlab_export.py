@@ -179,9 +179,9 @@ def _scaler_fields(
     """
     mean = np.zeros((1, n))
     scale = np.ones((1, n))
-    if scaler is not None and scaler.mean_ is not None:
+    if scaler is not None and scaler.with_mean:
         mean = np.reshape(scaler.mean_, (1, n))
-    if scaler is not None and scaler.scale_ is not None:
+    if scaler is not None and scaler.with_std:
         scale = np.reshape(scaler.scale_, (1, n))
     return mean, scale
 
@@ -203,7 +203,7 @@ def _mlp_fields(estimator: MLPRegressor) -> tuple[int, dict]:
     """Return the model type and struct fields of an MLP."""
     n_layers = len(estimator.coefs_)
     if n_layers > MLP_MAX_LAYERS:
-        raise TypeError(
+        raise ValueError(
             f"Exporting an MLP with {n_layers - 1} hidden layers to MATLAB is not "
             f"supported; at most {MLP_MAX_LAYERS - 1} are."
         )
