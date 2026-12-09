@@ -51,7 +51,7 @@ def export_matlab(model: BaseEstimator, path: str | Path) -> Path:
     """Export a fitted model as a folder for MATLAB and Simulink.
 
     Writes a README and a `.mat` file named after the folder (e.g.
-    `ridge_v2/ridge_v2.mat`), and returns the path of the `.mat` file.
+    `my_model/my_model.mat`), and returns the path of the `.mat` file.
 
     The `.mat` file holds `fowt_info` (text metadata) and `fowt_model` (numbers
     only): `model_type` (see `MODEL_TYPES`), `n_features`, `n_targets`, the
@@ -175,8 +175,7 @@ def _scaler_fields(
     """Return the mean and scale row vectors of a scaler.
 
     A missing scaler, or one fitted without centring or scaling, is exported as
-    the identity, i.e. a mean of 0 and a scale of 1, which is exact in floating
-    point.
+    the identity, i.e. a mean of 0 and a scale of 1.
     """
     mean = np.zeros((1, n))
     scale = np.ones((1, n))
