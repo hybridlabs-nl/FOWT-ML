@@ -20,6 +20,10 @@ hide:
 
 ::: fowt_ml.matlab_export
 
+## **Utilities**
+
+::: fowt_ml.utils
+
 ## **Model modules**
 
 ::: fowt_ml.base
