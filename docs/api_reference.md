@@ -16,6 +16,10 @@ hide:
 
 ::: fowt_ml.pipeline
 
+## **MATLAB export**
+
+::: fowt_ml.matlab_export
+
 ## **Utilities**
 
 ::: fowt_ml.utils

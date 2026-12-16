@@ -35,6 +35,7 @@ dependencies = [
     "skops",  # for saving sklearn models
     "skorch",  # for wrapping PyTorch models to sklearn interface
     "scikit-learn>=1.5",
+    "scipy",  # for writing models to .mat files for MATLAB
     "skl2onnx",  # for saving sklearn models in ONNX format
     "torch>=2.13.0",  # for neural networks
     "xgboost",  # for XGBoost models
